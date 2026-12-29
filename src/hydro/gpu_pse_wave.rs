@@ -636,6 +636,7 @@ impl GpuPseWave {
     /// [`ErmakError::Gpu`] if no CUDA device is available or the kernels fail to
     /// compile or load.
     pub fn new() -> Result<Self, ErmakError> {
+        crate::gpu::require_cuda_libraries()?;
         let ctx = CudaContext::new(0).map_err(driver_err)?;
         let stream = ctx.default_stream();
         let ptx = compile_ptx(KERNEL_SRC)
