@@ -22,6 +22,21 @@ use cudarc::nvrtc::compile_ptx;
 use std::process::Command;
 use std::sync::Arc;
 
+/// Preflight using cudarc's own dynamic-loader probes. Its lazy function
+/// resolver panics when a shared library is absent, even though the public
+/// functions return a Result. Missing libraries are ordinary unavailability.
+pub(crate) fn require_cuda_libraries() -> Result<(), ErmakError> {
+    // SAFETY: these are library-presence probes for the same driver and NVRTC
+    // libraries the backend would otherwise load immediately.
+    if !unsafe { cudarc::driver::sys::is_culib_present() } {
+        return Err(ErmakError::Gpu("CUDA driver library unavailable".into()));
+    }
+    if !unsafe { cudarc::nvrtc::sys::is_culib_present() } {
+        return Err(ErmakError::Gpu("NVRTC library unavailable".into()));
+    }
+    Ok(())
+}
+
 /// Parse free VRAM in MiB from `nvidia-smi` output (the first integer found,
 /// tolerating units and trailing whitespace).
 #[must_use]
@@ -234,6 +249,7 @@ impl GpuBackend {
     /// [`ErmakError::Gpu`] if no CUDA device is available or the kernel fails to
     /// compile or load.
     pub fn new() -> Result<Self, ErmakError> {
+        require_cuda_libraries()?;
         let ctx = CudaContext::new(0).map_err(driver_err)?;
         let stream = ctx.default_stream();
         let ptx = compile_ptx(KERNEL_SRC)

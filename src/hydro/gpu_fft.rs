@@ -32,6 +32,11 @@ impl Fft3d {
         ny: usize,
         nz: usize,
     ) -> Result<Self, ErmakError> {
+        // SAFETY: the backend needs exactly this shared library to create its
+        // plan. Probe first to return a recoverable error when absent.
+        if !unsafe { cudarc::cufft::sys::is_culib_present() } {
+            return Err(ErmakError::Gpu("cuFFT library unavailable".into()));
+        }
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let plan = CudaFft::plan_3d(
             nx as i32,
