@@ -4,8 +4,8 @@
 //! Two protocols on the same engine:
 //!
 //! - **residence time** (mean first-passage out of the pocket) under plain
-//!   Brownian dynamics. This is the true `1/k_off`, and it follows the
-//!   Kramers/Arrhenius `exp(barrier / kB T)` law.
+//!   Brownian dynamics. Finite-horizon simulation estimates a restricted mean,
+//!   not the unrestricted residence time when an escape is censored.
 //! - **tauRAMD** (Nunes-Alves's signature method): add a constant-magnitude
 //!   random-acceleration force, periodically reoriented, that drives the ligand
 //!   out far faster than equilibrium. The accelerated egress times are not the
@@ -17,12 +17,20 @@
 //! pocket through a bottleneck, by multiple 3D pathways).
 
 use crate::integrator::em_step;
-use crate::potential::pocket_force;
+use crate::memory::MemoryBudget;
+use crate::potential::{log_add_exp, pocket_force};
 use crate::rng::{brownian_displacement, random_unit};
 use crate::vec3::Vec3;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rayon::prelude::*;
+
+/// One observed lattice-time first passage or right censoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EscapeObservation {
+    pub steps: usize,
+    pub escaped: bool,
+}
 
 /// One trajectory's escape time: Brownian dynamics from the pocket centre until
 /// `r >= r_b`, in time units. `accel > 0` adds a random-acceleration force of
@@ -30,7 +38,7 @@ use rayon::prelude::*;
 /// `accel == 0` is plain BD. A trajectory that does not escape within
 /// `max_steps` is censored at `max_steps * dt`.
 #[allow(clippy::too_many_arguments)]
-fn escape_time_one<R: rand::Rng + ?Sized>(
+fn escape_observation_one<R: rand::Rng + ?Sized>(
     barrier: f64,
     r_b: f64,
     d0: f64,
@@ -39,7 +47,7 @@ fn escape_time_one<R: rand::Rng + ?Sized>(
     accel: f64,
     reorient_steps: usize,
     rng: &mut R,
-) -> f64 {
+) -> Result<EscapeObservation, &'static str> {
     let mut r = Vec3::ZERO;
     let rb2 = r_b * r_b;
     let mut dir = if accel > 0.0 {
@@ -57,21 +65,175 @@ fn escape_time_one<R: rand::Rng + ?Sized>(
         }
         let noise = brownian_displacement(d0, dt, rng);
         r = em_step(r, force, d0, dt, noise);
+        if !r.x.is_finite() || !r.y.is_finite() || !r.z.is_finite() {
+            return Err("nonfinite trajectory state");
+        }
         if r.norm2() >= rb2 {
-            return (step + 1) as f64 * dt;
+            return Ok(EscapeObservation {
+                steps: step + 1,
+                escaped: true,
+            });
         }
     }
-    max_steps as f64 * dt // censored: did not escape in time
+    Ok(EscapeObservation {
+        steps: max_steps,
+        escaped: false,
+    })
 }
 
-/// Every trajectory's first-passage time out of the pocket, one per replica.
+/// Finite-horizon sample with the event mark retained even for an escape
+/// exactly on the final step. Times are sampled-grid crossings, not
+/// Brownian-bridge-corrected continuous first-passage times. All trajectories
+/// use reduced units (kT=1), and initial position is the pocket centre.
+/// Returns a recoverable error on invalid input, excess sample storage, or a
+/// nonfinite trajectory. Zero diffusion describes an immobile tracer.
+#[allow(clippy::too_many_arguments)]
+pub fn escape_observations(
+    barrier: f64,
+    r_b: f64,
+    d0: f64,
+    dt: f64,
+    max_steps: usize,
+    replicas: usize,
+    seed: u64,
+) -> Result<Vec<EscapeObservation>, String> {
+    if !barrier.is_finite()
+        || barrier < 0.0
+        || !r_b.is_finite()
+        || r_b <= 0.0
+        || !(r_b * r_b).is_finite()
+        || r_b * r_b == 0.0
+        || !d0.is_finite()
+        || d0 < 0.0
+        || !dt.is_finite()
+        || dt <= 0.0
+        || !(2.0 * d0 * dt).is_finite()
+        || !(d0 * dt).is_finite()
+        || max_steps == 0
+        || replicas == 0
+        || !(max_steps as f64 * dt).is_finite()
+    {
+        return Err("invalid residence-time parameters".into());
+    }
+    let bytes = replicas
+        .checked_mul(std::mem::size_of::<EscapeObservation>())
+        .ok_or("escape sample size overflow")?;
+    MemoryBudget::from_env_or(256 * 1024 * 1024, "escape sample")
+        .ensure_fits(bytes)
+        .map_err(|e| e.to_string())?;
+    let mut sample = Vec::new();
+    sample
+        .try_reserve_exact(replicas)
+        .map_err(|e| e.to_string())?;
+    sample.resize(
+        replicas,
+        EscapeObservation {
+            steps: 0,
+            escaped: false,
+        },
+    );
+    sample
+        .par_iter_mut()
+        .enumerate()
+        .try_for_each(|(rep, obs)| {
+            let mut rng =
+                StdRng::seed_from_u64(seed ^ (rep as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            *obs = escape_observation_one(barrier, r_b, d0, dt, max_steps, 0.0, 0, &mut rng)?;
+            Ok::<(), &'static str>(())
+        })
+        .map_err(str::to_owned)?;
+    Ok(sample)
+}
+
+/// Summary of an administratively censored ensemble at a common horizon.
+/// The time mean is E[min(T, horizon)] estimated on the simulation grid;
+/// it is not an estimate of the unobserved tail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResidenceSummary {
+    pub escaped: usize,
+    pub censored: usize,
+    pub horizon: f64,
+    pub restricted_mean: f64,
+}
+
+pub fn summarize_residence(
+    sample: &[EscapeObservation],
+    max_steps: usize,
+    dt: f64,
+) -> Result<ResidenceSummary, &'static str> {
+    if sample.is_empty()
+        || max_steps == 0
+        || !dt.is_finite()
+        || dt <= 0.0
+        || !(max_steps as f64 * dt).is_finite()
+        || sample
+            .iter()
+            .any(|o| o.steps == 0 || o.steps > max_steps || (!o.escaped && o.steps != max_steps))
+    {
+        return Err("invalid common-horizon observation sample");
+    }
+    let escaped = sample.iter().filter(|o| o.escaped).count();
+    let sum_steps: u128 = sample.iter().map(|o| o.steps as u128).sum();
+    Ok(ResidenceSummary {
+        escaped,
+        censored: sample.len() - escaped,
+        horizon: max_steps as f64 * dt,
+        restricted_mean: (sum_steps as f64 / sample.len() as f64) * dt,
+    })
+}
+
+/// Log of the continuous-time radial mean first-passage time at the pocket
+/// centre for the cubic potential U/kT = barrier*(3x^2-2x^3), x=r/r_b.
+/// Solves the radial backward Kolmogorov equation with regularity at zero
+/// and an absorbing boundary at r_b. In reduced units:
+/// T(0) = (r_b^2/D) ∫_0^1 exp(U(x))/x² ∫_0^x y² exp(-U(y)) dy dx.
+/// The nested trapezoidal rule is accumulated in log space in O(n) time,
+/// O(1) memory. It is a quadrature approximation, not a rigorous error bound.
+/// At zero barrier the exact result is T(0)=r_b²/(6D).
+pub fn log_radial_mfpt(barrier: f64, r_b: f64, d0: f64, n: usize) -> Result<f64, &'static str> {
+    if !barrier.is_finite()
+        || barrier < 0.0
+        || !r_b.is_finite()
+        || r_b <= 0.0
+        || !d0.is_finite()
+        || d0 <= 0.0
+        || n < 2
+    {
+        return Err("invalid radial MFPT parameters");
+    }
+    let scale = 2.0 * r_b.ln() - d0.ln();
+    if barrier == 0.0 {
+        return Ok(scale - 6.0_f64.ln());
+    }
+    let log_half_h = -(2.0 * n as f64).ln();
+    let mut inner = f64::NEG_INFINITY;
+    let mut outer = f64::NEG_INFINITY;
+    let mut prev_inner_term = f64::NEG_INFINITY;
+    let mut prev_outer_term = f64::NEG_INFINITY;
+    for i in 1..=n {
+        let x = i as f64 / n as f64;
+        let u = barrier * x.powi(2) * (3.0 - 2.0 * x);
+        let inner_term = 2.0 * x.ln() - u;
+        inner = log_add_exp(inner, log_add_exp(prev_inner_term, inner_term) + log_half_h);
+        let outer_term = u - 2.0 * x.ln() + inner;
+        outer = log_add_exp(outer, log_add_exp(prev_outer_term, outer_term) + log_half_h);
+        prev_inner_term = inner_term;
+        prev_outer_term = outer_term;
+    }
+    let value = scale + outer;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err("radial MFPT overflow")
+    }
+}
+
+/// Legacy capped first-passage times, one per replica. Censored times equal
+/// the horizon; use [`escape_observations`] for an event-marked sample.
 ///
-/// [`mean_residence_time`] averages these. The sample itself is what a
-/// competing process needs: when a bound complex is racing some other event,
-/// the winner is decided by the whole distribution of survival times and not by
-/// its mean, and Brownian dynamics in a pocket does not give an exponential
-/// one. Rebinding after a partial escape puts weight at long times that a
-/// single rate constant cannot represent.
+/// [`mean_residence_time`] averages these capped times. They cannot distinguish
+/// an event on the last step from censoring, so use the marked sample for
+/// survival or competing-event analyses.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn escape_times(
@@ -88,13 +250,16 @@ pub fn escape_times(
         .map(|rep| {
             let mut rng =
                 StdRng::seed_from_u64(seed ^ (rep as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            escape_time_one(barrier, r_b, d0, dt, max_steps, 0.0, 0, &mut rng)
+            escape_observation_one(barrier, r_b, d0, dt, max_steps, 0.0, 0, &mut rng)
+                .expect("finite trajectory")
+                .steps as f64
+                * dt
         })
         .collect()
 }
 
-/// Mean residence time (`1/k_off`) from plain Brownian dynamics: the average
-/// first-passage time out of the pocket over `replicas` independent ligands.
+/// Legacy name: restricted mean of capped first-passage times. Only when
+/// censoring is negligible is it an approximation to the full residence mean.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn mean_residence_time(
@@ -110,7 +275,7 @@ pub fn mean_residence_time(
     times.iter().sum::<f64>() / times.len() as f64
 }
 
-/// Mean tauRAMD egress time: average escape time under a reoriented
+/// Restricted mean tauRAMD egress time under a reoriented
 /// random-acceleration force of magnitude `accel`.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
@@ -130,7 +295,7 @@ pub fn tauramd_egress_time(
         .map(|rep| {
             let mut rng =
                 StdRng::seed_from_u64(seed ^ (rep as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            escape_time_one(
+            escape_observation_one(
                 barrier,
                 r_b,
                 d0,
@@ -140,6 +305,9 @@ pub fn tauramd_egress_time(
                 reorient_steps,
                 &mut rng,
             )
+            .expect("finite trajectory")
+            .steps as f64
+                * dt
         })
         .sum::<f64>()
         / replicas as f64
