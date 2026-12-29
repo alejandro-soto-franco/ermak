@@ -211,3 +211,36 @@ interactions (Rotne-Prager-Yamakawa) are the planned extensions.
 ## License
 
 Licensed under the Apache License, Version 2.0. See `LICENSE-APACHE`.
+
+### Finite-horizon kinetics and deterministic reference (0.4)
+
+A trajectory stopped at the simulation horizon has not necessarily escaped.
+The older `mean_residence_time` API returns the mean of capped grid crossing
+times; it should not be interpreted as unrestricted (1/k_off) when censoring
+is substantial. The event-marked interface retains the distinction even when
+an escape occurs exactly on the final step.
+
+```python
+import ermak
+observations = ermak.escape_observations(
+    barrier=4.0, r_b=1.0, d0=1.0, dt=0.01,
+    max_steps=100, replicas=512, seed=7,
+)  # (observed step count, escaped)
+estimate = ermak.residence_summary(4.0, 1.0, 1.0, 0.01, 100, 512, 7)
+# restricted_mean, horizon, escaped, censored
+log_mean = ermak.log_radial_mfpt(4.0, 1.0, 1.0)
+```
+
+The last function computes the continuous radial backward-Kolmogorov
+mean first-passage time in the same cubic pocket (absorbing mouth and
+regular centre), in reduced units. Its log-domain nested quadrature
+takes linear work and constant auxiliary memory. At zero barrier it
+recovers exactly (r_b^2/(6D)). It is a numerical quadrature, not a
+certified error estimate or a Brownian-bridge correction to a discrete
+trajectory. The binding-free-energy integral also now uses log-domain
+quadrature to avoid overflow for deep wells.
+
+The release certificate compares independent quadrature in the
+integral regime through barriers up to 1000, explicitly marks right
+censoring, and verifies the finite-grid restricted mean independently.
+The toy potential is not a calibrated molecular binding prediction.

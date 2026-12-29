@@ -7,7 +7,7 @@ name = "ermak"
 description = "GPU-accelerated Brownian dynamics for ligand diffusion and dissociation kinetics in crowded environments"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT OR Apache-2.0" }
+license = { text = "Apache-2.0" }
 authors = [{ name = "Alejandro Soto Franco", email = "sotofranco.eng@gmail.com" }]
 keywords = ["brownian-dynamics", "molecular-dynamics", "biophysics", "diffusion", "kinetics"]
 classifiers = [
@@ -15,7 +15,6 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Physics",
   "Topic :: Scientific/Engineering :: Chemistry",
-  "License :: OSI Approved :: MIT License",
   "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
 ]

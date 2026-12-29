@@ -60,3 +60,8 @@ if ermak.gpu_available():
 build or machine without GPU support the latter raises a clear `RuntimeError`, so
 calling code can branch on `gpu_available()`. Dual-licensed under MIT or
 Apache-2.0.
+
+Version 0.4 adds marked escape observations, a common-horizon residence
+summary and a continuous radial backward-Kolmogorov log-MFPT reference.
+The legacy mean residence time is a restricted mean of capped observations.
+Binding free energy is evaluated in log space for numerical stability.

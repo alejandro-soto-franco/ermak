@@ -94,20 +94,47 @@ pub fn pocket_force(rv: Vec3, barrier: f64, r_b: f64) -> Vec3 {
 /// radial quadrature resolution.
 #[must_use]
 pub fn binding_free_energy(r_b: f64, well_depth: f64, kt: f64, v0: f64, n: usize) -> f64 {
-    use std::f64::consts::PI;
-    let n = n.max(2);
-    let h = r_b / n as f64;
-    // trapezoidal integral of exp(-U_well/kT) * 4 pi r^2 over [0, r_b]
-    let mut z = 0.0;
-    for i in 0..=n {
-        let r = i as f64 * h;
-        let u = r / r_b;
-        let u_well = well_depth * ((3.0 * u * u - 2.0 * u * u * u) - 1.0);
-        let w = (-u_well / kt).exp() * 4.0 * PI * r * r;
-        z += if i == 0 || i == n { 0.5 * w } else { w };
+    // Work in the dimensionless radius and in log space. This avoids
+    // overflow of the Boltzmann factor and of r_b^3 separately.
+    if !r_b.is_finite()
+        || r_b <= 0.0
+        || !well_depth.is_finite()
+        || !kt.is_finite()
+        || kt <= 0.0
+        || !v0.is_finite()
+        || v0 <= 0.0
+    {
+        return f64::NAN;
     }
-    z *= h;
-    -kt * (z / v0).ln()
+    let beta = well_depth / kt;
+    if !beta.is_finite() {
+        return f64::NAN;
+    }
+    let n = n.max(2);
+    let mut sum = f64::NEG_INFINITY;
+    // r=0 has zero radial measure. At r=r_b the trapezoidal weight is 1/2.
+    for i in 1..=n {
+        let x = i as f64 / n as f64;
+        let one_minus_profile = (1.0 - x).powi(2) * (1.0 + 2.0 * x);
+        let edge_weight = if i == n { -std::f64::consts::LN_2 } else { 0.0 };
+        let log_term = 2.0 * x.ln() + beta * one_minus_profile + edge_weight;
+        sum = log_add_exp(sum, log_term);
+    }
+    let log_partition =
+        (4.0 * std::f64::consts::PI).ln() + 3.0 * r_b.ln() - v0.ln() - (n as f64).ln() + sum;
+    -kt * log_partition
+}
+
+/// Stable log(exp(a) + exp(b)), including zero-weight terms (-infinity).
+pub(crate) fn log_add_exp(a: f64, b: f64) -> f64 {
+    if a == f64::NEG_INFINITY {
+        return b;
+    }
+    if b == f64::NEG_INFINITY {
+        return a;
+    }
+    let hi = a.max(b);
+    hi + (a.min(b) - hi).exp().ln_1p()
 }
 
 // ---------------------------------------------------------------------------

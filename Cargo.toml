@@ -6,12 +6,13 @@ members = ["ermak-py"]
 # takes its version from there. Both crates now inherit, so the two cannot
 # drift apart again.
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 
 [package]
 name = "ermak"
 version.workspace = true
 edition = "2024"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "Brownian dynamics of ligand diffusion and binding kinetics in crowded environments"
 repository = "https://github.com/alejandro-soto-franco/ermak"

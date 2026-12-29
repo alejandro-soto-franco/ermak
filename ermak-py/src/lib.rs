@@ -9,8 +9,9 @@
 
 use ermak_core::ml::{Forest as RsForest, ForestParams};
 use ermak_core::vec3::Vec3;
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 fn to_vec3(points: Vec<(f64, f64, f64)>) -> Vec<Vec3> {
     points
@@ -72,8 +73,8 @@ fn volume_fraction(n_crowders: usize, sigma: f64, box_l: f64) -> f64 {
     ermak_core::crowding::volume_fraction(n_crowders, sigma, box_l)
 }
 
-/// Mean residence time (`1 / k_off`): the average first-passage time out of the
-/// pocket under plain Brownian dynamics.
+/// Legacy name: restricted mean capped first-passage time under plain Brownian
+/// dynamics; use residence_summary for the censoring counts.
 #[pyfunction]
 #[pyo3(signature = (barrier, r_b, d0, dt, max_steps, replicas, seed = 0))]
 fn mean_residence_time(
@@ -84,8 +85,71 @@ fn mean_residence_time(
     max_steps: usize,
     replicas: usize,
     seed: u64,
-) -> f64 {
-    ermak_core::kinetics::mean_residence_time(barrier, r_b, d0, dt, max_steps, replicas, seed)
+) -> PyResult<f64> {
+    let sample =
+        ermak_core::kinetics::escape_observations(barrier, r_b, d0, dt, max_steps, replicas, seed)
+            .map_err(PyValueError::new_err)?;
+    Ok(
+        ermak_core::kinetics::summarize_residence(&sample, max_steps, dt)
+            .map_err(PyValueError::new_err)?
+            .restricted_mean,
+    )
+}
+
+/// Marked escape observations as (step count, escaped), including right censoring.
+#[pyfunction]
+#[pyo3(signature = (barrier, r_b, d0, dt, max_steps, replicas, seed = 0))]
+fn escape_observations(
+    barrier: f64,
+    r_b: f64,
+    d0: f64,
+    dt: f64,
+    max_steps: usize,
+    replicas: usize,
+    seed: u64,
+) -> PyResult<Vec<(usize, bool)>> {
+    // Python objects have their own interpreter-side allocation overhead.
+    Ok(
+        ermak_core::kinetics::escape_observations(barrier, r_b, d0, dt, max_steps, replicas, seed)
+            .map_err(PyValueError::new_err)?
+            .into_iter()
+            .map(|o| (o.steps, o.escaped))
+            .collect(),
+    )
+}
+
+/// Common-horizon estimate with explicit event and censor counts.
+#[pyfunction]
+#[pyo3(signature = (barrier, r_b, d0, dt, max_steps, replicas, seed = 0))]
+#[allow(clippy::too_many_arguments)]
+fn residence_summary(
+    py: Python<'_>,
+    barrier: f64,
+    r_b: f64,
+    d0: f64,
+    dt: f64,
+    max_steps: usize,
+    replicas: usize,
+    seed: u64,
+) -> PyResult<Py<PyDict>> {
+    let sample =
+        ermak_core::kinetics::escape_observations(barrier, r_b, d0, dt, max_steps, replicas, seed)
+            .map_err(PyValueError::new_err)?;
+    let summary = ermak_core::kinetics::summarize_residence(&sample, max_steps, dt)
+        .map_err(PyValueError::new_err)?;
+    let out = PyDict::new(py);
+    out.set_item("escaped", summary.escaped)?;
+    out.set_item("censored", summary.censored)?;
+    out.set_item("horizon", summary.horizon)?;
+    out.set_item("restricted_mean", summary.restricted_mean)?;
+    Ok(out.unbind())
+}
+
+/// Continuous-time radial backward-Kolmogorov log mean first-passage time.
+#[pyfunction]
+#[pyo3(signature = (barrier, r_b, d0, n = 4000))]
+fn log_radial_mfpt(barrier: f64, r_b: f64, d0: f64, n: usize) -> PyResult<f64> {
+    ermak_core::kinetics::log_radial_mfpt(barrier, r_b, d0, n).map_err(PyValueError::new_err)
 }
 
 /// Binding free energy of the pocket: the thermodynamic partner of the kinetic
@@ -95,8 +159,15 @@ fn mean_residence_time(
 /// binding. `n` is the radial quadrature resolution.
 #[pyfunction]
 #[pyo3(signature = (r_b, well_depth, kt = 1.0, v0 = 1.0, n = 4000))]
-fn binding_free_energy(r_b: f64, well_depth: f64, kt: f64, v0: f64, n: usize) -> f64 {
-    ermak_core::potential::binding_free_energy(r_b, well_depth, kt, v0, n)
+fn binding_free_energy(r_b: f64, well_depth: f64, kt: f64, v0: f64, n: usize) -> PyResult<f64> {
+    let g = ermak_core::potential::binding_free_energy(r_b, well_depth, kt, v0, n);
+    if g.is_finite() {
+        Ok(g)
+    } else {
+        Err(PyValueError::new_err(
+            "invalid or unrepresentable binding free-energy parameters",
+        ))
+    }
 }
 
 /// Mean tauRAMD egress time under a reoriented random-acceleration force of
@@ -337,6 +408,9 @@ fn ermak(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cubic_lattice, m)?)?;
     m.add_function(wrap_pyfunction!(volume_fraction, m)?)?;
     m.add_function(wrap_pyfunction!(mean_residence_time, m)?)?;
+    m.add_function(wrap_pyfunction!(escape_observations, m)?)?;
+    m.add_function(wrap_pyfunction!(residence_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(log_radial_mfpt, m)?)?;
     m.add_function(wrap_pyfunction!(binding_free_energy, m)?)?;
     m.add_function(wrap_pyfunction!(tauramd_egress_time, m)?)?;
     m.add_function(wrap_pyfunction!(escape_path, m)?)?;
