@@ -18,12 +18,19 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_verified:
+        description: Publish verified Ermak 0.4.0 Linux wheel
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   wheels:
+    if: github.event_name != 'workflow_dispatch' || !inputs.publish_verified
     name: wheels (${{ matrix.platform.os }} / ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     strategy:
@@ -78,3 +85,29 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+
+
+  publish_verified:
+    name: Publish verified Ermak 0.4.0 wheel
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_verified && github.repository == 'alejandro-soto-franco/ermak'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: pypi
+    steps:
+      - name: Verify exact qualified release wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/${GITHUB_REPOSITORY}/git/ref/tags/ermak-0.4.0 --jq .object.type)" = commit
+          test "$(gh api repos/${GITHUB_REPOSITORY}/git/ref/tags/ermak-0.4.0 --jq .object.sha)" = 3fee80d426882c69d0815c5fb2eeccae0a176484
+          mkdir dist
+          gh release download ermak-0.4.0 --repo "$GITHUB_REPOSITORY" --dir dist --pattern 'ermak-0.4.0-cp39-abi3-manylinux_2_28_x86_64.whl'
+          cd dist
+          echo 'f2023f5c0f7ddf523e2a57bd01c78435e7d4fe89fc0ae58c9f22406b82d0df45  ermak-0.4.0-cp39-abi3-manylinux_2_28_x86_64.whl' | sha256sum -c -
+          test "$(find . -maxdepth 1 -type f | wc -l)" = 1
+      - name: Publish exact wheel
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
