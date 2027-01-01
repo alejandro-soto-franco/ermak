@@ -1,0 +1,45 @@
+% pdflatex residence.tex
+% pdftocairo -png -singlefile -scale-to 1480 residence.pdf residence
+\documentclass[11pt,border=7pt]{standalone}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\definecolor{ResearchBlue}{HTML}{2F5D9E}
+\definecolor{ResearchOrange}{HTML}{C0662B}
+\definecolor{ResearchGreen}{HTML}{3C8D5A}
+\definecolor{ResearchRed}{HTML}{A8322D}
+\definecolor{ResearchGrid}{HTML}{E5E7EA}
+\newcommand{\ResearchFigureFont}{\fontencoding{OT1}\fontfamily{cmr}\selectfont}
+\pgfplotsset{
+  research axis/.style={
+    scale only axis,
+    axis line style={black},
+    axis x line*=bottom,
+    axis y line*=left,
+    tick style={black},
+    tick align=outside,
+    xmajorgrids,
+    grid style={ResearchGrid},
+    tick label style={font=\ResearchFigureFont\footnotesize, text=black},
+    label style={font=\ResearchFigureFont\small, text=black},
+    every axis plot/.append style={line width=0.9pt}
+  }
+}
+
+\usetikzlibrary{arrows.meta,calc}
+\colorlet{b}{ResearchBlue}
+\colorlet{o}{ResearchOrange}
+\colorlet{g}{ResearchGrid}
+\begin{document}
+\begin{tikzpicture}[x=1pt,y=1pt,>=Stealth,line cap=round,line join=round]
+\path[use as bounding box] (0,0) rectangle (264,176);
+\node[font=\bfseries] at (132,166) {Both times rise with barrier height};
+
+\begin{axis}[research axis,at={(37pt,42pt)},width=208pt,height=92pt,xmin=.85,xmax=5.15,ymin=0,ymax=3.8,xtick={1,...,5},ytick={0,1,2,3},xlabel={Barrier height $\Delta U/(k_{\rm B}T)$},ylabel={Model time},legend style={draw=none,at={(.5,1.02)},anchor=south,legend columns=2,font=\small}]
+\addplot[b,mark=*,thick] coordinates {(1,.8367)(2,1.0753)(3,1.5115)(4,2.3430)(5,3.5255)};
+\addplot[o,mark=square*,thick,dashed] coordinates {(1,.7003)(2,.8692)(3,1.0830)(4,1.3983)(5,2.0464)};
+\legend{Residence,$\tau$RAMD egress}
+\end{axis}
+
+\end{tikzpicture}
+\end{document}

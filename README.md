@@ -1,20 +1,14 @@
 # ermak
 
-Brownian dynamics of ligand diffusion and binding kinetics in crowded
-environments, in Rust.
+[![Paper · PDF](https://img.shields.io/badge/Paper-PDF-ad493a?style=flat-square)](https://raw.githubusercontent.com/alejandro-soto-franco/ermak/main/docs/ermak-preprint.pdf) ![Rust · Brownian dynamics](https://img.shields.io/badge/Rust-Brownian%20dynamics-26675f?style=flat-square)
 
-`ermak` integrates the overdamped Langevin equation with the Ermak-McCammon
-(1978) propagator and reads off, from one engine, both faces of binding in a
-crowded cell. The kinetics: how molecular crowding slows diffusion, how fast a
-ligand finds its target, and how long it stays bound (`1/k_off`). The
-thermodynamics: how tightly it binds, the binding free energy from the pocket
-well. Particles are coarse-grained spheres in implicit solvent. The
-simulations therefore run in seconds on a laptop while still reproducing the right
-analytical and experimental limits.
+How long does a ligand take to find a binding site, and how long does it stay there? Ermak simulates both times with the Ermak–McCammon propagator. The model treats particles as spheres in an implicit solvent. The Python package exposes the same Rust integrator.
 
-The core is Rust; a Python package ships the same engine as a numpy-friendly API.
+[Python package](#python-package) · [Validation](#validation) · [Binding thermodynamics](#binding-thermodynamics)
 
-Named for the Ermak-McCammon Brownian-dynamics algorithm.
+<img src="docs/readme/example.png" alt="In free diffusion the mean square displacement in three dimensions is three times the single-axis value." width="610">
+
+Analytical reference for the diffusion tests. The solid line sums all three coordinates. The dashed line shows one coordinate. Both use the same reference length $\ell$. [Figure source](docs/readme/example.tex)
 
 ## Python package
 
@@ -47,7 +41,9 @@ qualitative result of Dey et al. 2022 on crowder-slowed small-molecule
 diffusion, with a percolation-like arrest as the obstacle matrix closes the
 channels.
 
-![Effective diffusion vs crowder volume fraction](docs/crowding.png)
+<img src="docs/readme/crowding.png" width="610" alt="The diffusion ratio decreases from 1 to 0.00263 across six volume fractions.">
+
+Six simulated volume fractions from the crowding sweep. The reference value is the run without crowders. [Figure source](docs/readme/crowding.tex)
 
 ```
 cargo run --release --example crowding_sweep > crowding.csv
@@ -56,7 +52,7 @@ python scripts/plot_crowding.py crowding.csv
 
 ## Validation
 
-Every physical claim is pinned to a closed-form limit as a test:
+The tests compare the simulations with these reference values and trends.
 
 | Limit | Check | Module |
 | --- | --- | --- |
@@ -84,9 +80,9 @@ random-acceleration force that drives escape fast, and its egress times *rank*
 the true residence times, the property that makes it a practical predictor of
 relative `k_off`.
 
-![Residence time vs barrier](docs/escape_residence.png)
+<img src="docs/readme/residence.png" width="610" alt="Residence times rise from 0.84 to 3.53. Accelerated egress times rise from 0.70 to 2.05.">
 
-![tauRAMD ranks residence times](docs/escape_tauramd.png)
+The accelerated simulation preserves the rank order of all five barriers. The absolute times differ. [Time against time](docs/escape_tauramd.png) · [Figure source](docs/readme/residence.tex)
 
 ```
 cargo run --release --example ligand_escape > escape.csv
@@ -97,17 +93,17 @@ On a real congeneric series the same parameter-free model holds up: it ranks the
 residence times of 94 HSP90 inhibitors about as well as atomistic tauRAMD, in
 seconds against hours.
 
-![Ranking 94 HSP90 inhibitors against atomistic tauRAMD](docs/hsp90_compare.png)
+<img src="docs/hsp90_compare.png" alt="Ranking 94 HSP90 inhibitors against atomistic tauRAMD" width="610">
 
 The recorded escape trajectories also expose the egress routes: a ligand leaves a
 buried pocket through several distinct channels, not a single tunnel.
 
-![Egress pathways from a buried pocket](docs/pathways.png)
+<img src="docs/pathways.png" alt="Egress pathways from a buried pocket" width="610">
 
 A random-forest layer learns `k_off` directly from system descriptors, a step
 towards screening a series without running every trajectory.
 
-![Random-forest k_off prediction against held-out truth](docs/koff_parity.png)
+<img src="docs/koff_parity.png" alt="Random-forest k_off prediction against held-out truth" width="610">
 
 ## Binding thermodynamics
 
@@ -124,7 +120,7 @@ vanishing well returns the ideal reference. This is the thermodynamic companion
 to the `1/k_off` kinetics above: from one pocket, both how fast a ligand leaves
 and how tightly it binds.
 
-![Binding free energy from the pocket well](docs/binding_free_energy.png)
+<img src="docs/binding_free_energy.png" alt="Binding free energy from the pocket well" width="610">
 
 ```
 cargo run --release --example binding_free_energy > binding.csv
@@ -136,7 +132,7 @@ desolvation) and read it through this integral, and ermak predicts the held-out
 binding free energies of a benzene-derivative series to about 0.26 kcal/mol, well
 ahead of a size-only baseline.
 
-![Held-out binding free energies, surface model vs size only](docs/thermo.png)
+<img src="docs/thermo.png" alt="Held-out binding free energies, surface model vs size only" width="610">
 
 ## Coarse-grained pocket model
 
@@ -146,7 +142,7 @@ numbers ermak keeps, the barrier height and the bottleneck radius; microscopic
 shape and roughness fall into a prefactor. The coarse pocket therefore reproduces the
 atomistic rate to within a few percent.
 
-![The pocket reduction: coarse rate vs the atomistic limit](docs/reduction.png)
+<img src="docs/reduction.png" alt="The pocket reduction: coarse rate vs the atomistic limit" width="610">
 
 ## Design
 
@@ -167,15 +163,11 @@ Reduced Lennard-Jones units throughout (`kB T = 1`, `sigma = 1`, bare `D_0 = 1`)
 
 ## GPU backend (feature `gpu`)
 
-The same ensemble runs on the GPU through the CUDA driver API (cudarc): one
-walker per thread runs the full trajectory (crowder forces under the minimum
-image, drift, and a xoshiro256++ Box-Muller Gaussian kick). The CPU backend
-stays the correctness reference; the GPU reproduces its `D_eff` within a
-statistical tolerance, validated for both free diffusion and crowding.
+Each CUDA thread advances one walker. Tests compare the effective diffusion coefficient with the CPU estimate in free space and among crowders. Both comparisons use a statistical tolerance.
 
-![GPU reproduces the CPU reference within tolerance](docs/gpu_parity.png)
+<img src="docs/gpu_parity.png" alt="GPU reproduces the CPU reference within tolerance" width="610">
 
-Memory is guardrailed at three levels, since GPU VRAM is limited (often ~8 GiB):
+Three limits control GPU memory use.
 
 - in-process cap: a request over the cap returns an error and allocates nothing
   (`ERMAK_MAX_BYTES`); the ensemble streams in bounded batches, and
